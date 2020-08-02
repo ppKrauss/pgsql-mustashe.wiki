@@ -41,7 +41,7 @@ Example: `jsonb_text_mustache('{"name":"Chris"}'::jsonb, 'Hello {{name}}. Bye {{
 There are two possible estrategies to remove the `LIMIT 1` and implement something more: 
 
 1. aggregare replaces: accumulate replaces in a sequence of find/replaces into the same string.
-2. split and replace: split template by placeholders and join it as a "zip". Best for performance, because execute each find/replace operation once.
+2. split and replace: split template by placeholders and join it as a "zip". Best for performance, because execute each find/replace operation once... But to optimize need to [wait this an answer here](https://stackoverflow.com/q/63217721/287948).
 
 Lets try the first:
 ```sql
@@ -81,3 +81,36 @@ DO $test$begin
   ASSERT 'Hello ' = jsonb_text_mustache(null::jsonb, 'Hello {{name}}') , 't6';
 end;$test$;
 ```
+
+## Conditional IF block
+First try a function specialized in the template conditional expansion. Example:
+
+    {{#in_ca}} Well, x dollars, after taxes.{{/in_ca}}
+
+```sql
+CREATE or replace FUNCTION jsonb_text_mustache_expand(j JSONb, tpl text) RETURNS text AS $f$
+       WITH blks AS (
+        SELECT  x[1] vname, '{{#'||x[1]||'}}' op, '{{/'||x[1]||'}}' cl, x[2] as inner_blk
+        FROM regexp_matches( tpl, '\{\{#([^\{\}]+)\}\}(.+?)\{\{/\1\}\}', 'g') t1(x)
+             RIGHT JOIN (SELECT true) t2 ON true
+      )
+      SELECT  agg_replace(
+                 tpl,
+                 op||inner_blk||cl,
+                 CASE WHEN j?vname AND (j->vname)::boolean THEN inner_blk ELSE '' END
+              )
+      FROM blks
+$f$ LANGUAGE SQL IMMUTABLE;
+SELECT jsonb_text_mustache_expand('{"in_ca":true}'::jsonb, 'First {{#in_ca}} Well, x dollars, after taxes.{{/in_ca}}!');
+
+-- ASSERTS deste stub:
+--  'First  Well, x dollars, after taxes!' = jsonb_text_mustache_expand('{"in_ca":true}'::jsonb, 'First {{#in_ca}} Well, x dollars, after taxes{{/in_ca}}!');
+-- 'First !' = jsonb_text_mustache_expand('{"in_ca":false}'::jsonb, 'First {{#in_ca}} Well, x dollars, after taxes{{/in_ca}}!');
+-- 'First !' = jsonb_text_mustache_expand('{"z":true}'::jsonb, 'First {{#in_ca}} Well, x dollars, after taxes{{/in_ca}}!');
+```
+
+Juntando tudo:
+
+## Loop block
+
+....
