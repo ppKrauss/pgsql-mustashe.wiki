@@ -7,5 +7,4 @@ The main application for lambdas on mustache temaplates are as "format helper". 
 
 Como o próprio Mustache já impõe limitações e demanda por escape da sintaxe `{{` ou `}}`, ideal é usar esse tipo de conversão intermediária com regular exppression fixa, `%\d\$[sLI]`, permitindo economizar processamento de espape do format.
 
-Caso o espape do format seja requerido, ou executado como pre-processamento, Pode-se ainda criar uma função de biblioteca para a interpretação de sintaxe complementar, por exemplo para a formatação numérica, de datas, etc.
-
+Caso o espape do format seja requerido, ou executado como pre-processamento, Pode-se ainda criar uma função de biblioteca para a interpretação de sintaxe complementar, por exemplo para a formatação numérica, de datas, etc. Ver função `to_char()` e demais formatadores nativos do PostgreSQL.
