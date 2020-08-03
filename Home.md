@@ -82,7 +82,7 @@ DO $test$begin
 end;$test$;
 ```
 
-## Conditional IF block
+## Loop and conditional blocks
 First try a function specialized in the template conditional expansion. Example:
 
     {{#in_ca}} Well, x dollars, after taxes.{{/in_ca}}
@@ -109,8 +109,48 @@ SELECT jsonb_text_mustache_expand('{"in_ca":true}'::jsonb, 'First {{#in_ca}} Wel
 -- 'First !' = jsonb_text_mustache_expand('{"z":true}'::jsonb, 'First {{#in_ca}} Well, x dollars, after taxes{{/in_ca}}!');
 ```
 
-Juntando tudo:
+Now expand it to produce a loop for template `{{#repo}} <li>{{name}}</li> {{/repo}}` and JSON 
+```json
+{"repo": [
+    { "name": "resque" },
+    { "name": "hub" },
+    { "name": "rip" }
+  ]
+}
+```
+Need only to add the JSON at the RIGHT JOIN:
+```sql
+CREATE or replace FUNCTION jsonb_text_mustache_expand(j JSONb, tpl text) RETURNS SETOF text AS $f$
+       WITH blks AS (
+        SELECT  x[1] vname, '{{#'||x[1]||'}}' op, '{{/'||x[1]||'}}' cl, x[2] as inner_blk
+        FROM regexp_matches( tpl, '\{\{#([^\{\}]+)\}\}(.+?)\{\{/\1\}\}', 'g') t1(x)
+             RIGHT JOIN (SELECT true) t2 ON true
+       )
+        -- nned for group by tpl, op,inner_blk,cl -- no order by 
+        SELECT  replace( 
+                  tpl,
+                  op||inner_blk||cl,   -- abaixo ainda falta recursão mustache(inner_blk,
+                  string_agg( CASE WHEN is_array OR is_true THEN (E'\n'||inner_blk) ELSE '' END, '')
+                )
+        FROM (
+         SELECT *, jsonb_array_elements(
+             CASE WHEN is_array THEN j->vname ELSE '[true]'::jsonb END
+         ) AS jitem
+         FROM blks, LATERAL (
+           SELECT j?blks.vname AND jsonb_typeof(j->blks.vname)='array' AS is_array, 
+                  j?blks.vname AND CASE
+                     jsonb_typeof(j->blks.vname) WHEN 'boolean' THEN (j->vname)::boolean WHEN 'null' THEN false ELSE true
+                  END AS is_true
+         ) t3
+        ) t4
+$f$ LANGUAGE SQL IMMUTABLE;
 
-## Loop block
+## Project decisions
 
-....
+The [lazy evaluation strategy](https://en.wikipedia.org/wiki/Lazy_evaluation) is can be good for an SQL database, because it can cache the place-holder templates... But it is not so practical to "prepare and use" as function cache, because loop and conditional blocks are not knowed before final values. It is practical only on DTD-prepare documents. So, we stay with the alternative strategy, that is **to execute each block recursively**, that results in a *eager evaluation*.
+
+On recursion some decisions about remove varname from reference and globalize array items, or preserve global without varname 
+
+```sql
+...
+```
