@@ -118,7 +118,7 @@ Now expand it to produce a loop for template `{{#repo}} <li>{{name}}</li> {{/rep
   ]
 }
 ```
-Need only to add the JSON at the RIGHT JOIN:
+To debug we need to see all returned cases:
 ```sql
 CREATE or replace FUNCTION jsonb_text_mustache_expand(j JSONb, tpl text) RETURNS SETOF text AS $f$
        WITH blks AS (
@@ -126,11 +126,10 @@ CREATE or replace FUNCTION jsonb_text_mustache_expand(j JSONb, tpl text) RETURNS
         FROM regexp_matches( tpl, '\{\{#([^\{\}]+)\}\}(.+?)\{\{/\1\}\}', 'g') t1(x)
              RIGHT JOIN (SELECT true) t2 ON true
        )
-        -- nned for group by tpl, op,inner_blk,cl -- no order by 
         SELECT  replace( 
                   tpl,
                   op||inner_blk||cl,   -- abaixo ainda falta recursão mustache(inner_blk,
-                  string_agg( CASE WHEN is_array OR is_true THEN (E'\n'||inner_blk) ELSE '' END, '')
+                  string_agg( CASE WHEN is_array OR is_true THEN (E'\n'||inner_blk||' # '||jitem::text) ELSE '' END, '')
                 )
         FROM (
          SELECT *, jsonb_array_elements(
@@ -143,14 +142,58 @@ CREATE or replace FUNCTION jsonb_text_mustache_expand(j JSONb, tpl text) RETURNS
                   END AS is_true
          ) t3
         ) t4
+        GROUP BY tpl, op, inner_blk, cl
 $f$ LANGUAGE SQL IMMUTABLE;
+-- TESTING:
+SELECT i, jsonb_text_mustache_expand(j,tpl)
+FROM (VALUES
+  (1,'{{#repo}} <li>{{name}}</li> {{/repo}}', '{"repo":[{ "name": "resque" },{ "name": "hub" },{ "name": "rip" }]}'::jsonb),
+  (2,'Begin {{#repo}} <li>{{name}}</li> {{/repo}} end', '{"repo":true}'::jsonb),
+  (3,'Hello {{name}}, blk-begin{{#x}} <li>{{name}}</li> {{/x}} blk-end', '{"repo":[true,false]}'::jsonb)
+) AS t (i,tpl,j);
+```
 
 ## Project decisions
 
-The [lazy evaluation strategy](https://en.wikipedia.org/wiki/Lazy_evaluation) is can be good for an SQL database, because it can cache the place-holder templates... But it is not so practical to "prepare and use" as function cache, because loop and conditional blocks are not knowed before final values. It is practical only on DTD-prepare documents. So, we stay with the alternative strategy, that is **to execute each block recursively**, that results in a *eager evaluation*.
-
-On recursion some decisions about remove varname from reference and globalize array items, or preserve global without varname 
+The [lazy evaluation strategy](https://en.wikipedia.org/wiki/Lazy_evaluation) can be good for an SQL database, because it can cache the place-holder templates... But it is not so practical to "prepare and use" as function cache, because loop and conditional blocks are not knowed before final values. It is practical only on DTD-prepare documents. So, we stay with the alternative strategy, that is **to execute each block recursively**, that results in a *eager evaluation*.
 
 ```sql
-...
+CREATE or replace FUNCTION jsonb_text_mustache_placeholder(j JSONb, tpl text) RETURNS text AS $f$
+      SELECT agg_replace(t2.r,placeholder,val)
+      FROM (
+       SELECT  tpl, '{{'||x[1]||'}}' as placeholder,  COALESCE(j->>x[1],'') as val
+       FROM regexp_matches( tpl, '\{\{([^#/\{\}]+)\}\}', 'g') taux1(x) -- not blocks
+      ) t1 RIGHT JOIN (SELECT tpl AS r) t2 ON true
+$f$ LANGUAGE SQL IMMUTABLE;
+
+CREATE or replace FUNCTION jsonb_text_mustache(
+  j JSONb, tpl text, count_loops int DEFAULT 0
+) RETURNS text AS $f$
+       WITH blks AS (
+        SELECT  x[1] vname, '{{#'||x[1]||'}}' op, '{{/'||x[1]||'}}' cl, x[2] as inner_blk
+        FROM regexp_matches( tpl, '\{\{#([^\{\}]+)\}\}(.+?)\{\{/\1\}\}', 'g') t1(x)  -- only blocks
+             RIGHT JOIN (SELECT true) t2 ON true
+       ), -- \blks
+       blk_result AS (
+        SELECT  replace( 
+                  tpl,
+                  op||inner_blk||cl,  -- recursive:
+                  string_agg( CASE WHEN is_array OR is_true THEN E'\n'||jsonb_text_mustache(jitem,inner_blk) ELSE '' END,  '')
+                ) AS tpl_result
+        FROM (
+         SELECT *, jsonb_array_elements(
+             CASE WHEN is_array THEN j->vname ELSE '[true]'::jsonb END
+         ) AS jitem
+         FROM blks, LATERAL (
+           SELECT j?blks.vname AND jsonb_typeof(j->blks.vname)='array' AS is_array, 
+                  j?blks.vname AND CASE
+                     jsonb_typeof(j->blks.vname) WHEN 'boolean' THEN (j->vname)::boolean WHEN 'null' THEN false ELSE true
+                  END AS is_true
+         ) t3
+        ) t4
+        GROUP BY tpl, op, inner_blk, cl
+       ) -- \blk_result
+       SELECT jsonb_text_mustache_placeholder(j,tpl_result)
+       FROM blk_result
+$f$ LANGUAGE SQL IMMUTABLE;
 ```
