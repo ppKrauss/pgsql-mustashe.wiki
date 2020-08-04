@@ -167,18 +167,27 @@ CREATE or replace FUNCTION jsonb_text_mustache_placeholder(j JSONb, tpl text) RE
 $f$ LANGUAGE SQL IMMUTABLE;
 
 CREATE or replace FUNCTION jsonb_text_mustache(
-  j JSONb, tpl text, count_loops int DEFAULT 0
+  j JSONb, 
+  tpl text,
+  r_sep text DEFAULT '', --  or E'\n'
+  count_loops int DEFAULT 0
 ) RETURNS text AS $f$
        WITH blks AS (
         SELECT  x[1] vname, '{{#'||x[1]||'}}' op, '{{/'||x[1]||'}}' cl, x[2] as inner_blk
         FROM regexp_matches( tpl, '\{\{#([^\{\}]+)\}\}(.+?)\{\{/\1\}\}', 'g') t1(x)  -- only blocks
-             RIGHT JOIN (SELECT true) t2 ON true
+             RIGHT JOIN (SELECT true) nop1 ON true
        ), -- \blks
        blk_result AS (
         SELECT  replace( 
                   tpl,
-                  op||inner_blk||cl,  -- recursive:
-                  string_agg( CASE WHEN is_array OR is_true THEN E'\n'||jsonb_text_mustache(jitem,inner_blk) ELSE '' END,  '')
+                  COALESCE( op||inner_blk||cl, '' ),  -- recursive:
+                  string_agg( CASE 
+                    WHEN is_array OR is_true THEN r_sep||CASE 
+                       WHEN count_loops<10 THEN jsonb_text_mustache(jitem,inner_blk,r_sep,count_loops+1)
+                       ELSE inner_blk
+                       END
+                    ELSE '' 
+                   END,  '')
                 ) AS tpl_result
         FROM (
          SELECT *, jsonb_array_elements(
@@ -191,6 +200,7 @@ CREATE or replace FUNCTION jsonb_text_mustache(
                   END AS is_true
          ) t3
         ) t4
+        RIGHT JOIN (SELECT true) nop2 ON true
         GROUP BY tpl, op, inner_blk, cl
        ) -- \blk_result
        SELECT jsonb_text_mustache_placeholder(j,tpl_result)
